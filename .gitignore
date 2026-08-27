@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# System files
+.DS_Store
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
+
+# OpenCode temp files
+.codegraph/
+.omo/
+.playwright-mcp/
+
+# Logs
+*.log
+
+# 图片文件夹排除
+images/
+thumbs/
+
+# 根目录截图排除（手动添加少量代表性图片）
+*.png
