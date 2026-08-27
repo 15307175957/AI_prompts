@@ -329,24 +329,65 @@
   Store.onUpdate(() => {
     renderAll();
     if (currentView === 'gallery') {
-      // 异步加载缩略图到卡片
-      setTimeout(loadThumbnails, 10);
+      // 异步加载缩略图到卡片（使用 Intersection Observer 实现懒加载）
+      setTimeout(setupLazyThumbnails, 10);
     }
   });
 
+  // 使用 Intersection Observer 实现缩略图懒加载
+  let thumbnailObserver = null;
+
+  function setupLazyThumbnails() {
+    // 断开之前的 observer（如果有）
+    if (thumbnailObserver) {
+      thumbnailObserver.disconnect();
+    }
+
+    // 创建新的 Intersection Observer
+    thumbnailObserver = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          const thumb = entry.target;
+          const id = thumb.dataset.id;
+          if (id && !thumb.querySelector('img')) {
+            loadSingleThumbnail(thumb, id);
+          }
+          thumbnailObserver.unobserve(thumb);
+        }
+      });
+    }, {
+      rootMargin: '200px 0px', // 提前 200px 开始加载
+      threshold: 0.01
+    });
+
+    // 观察所有需要加载缩略图的卡片
+    const cards = grid.querySelectorAll('.card-thumb');
+    cards.forEach(thumb => {
+      if (!thumb.querySelector('img')) {
+        thumbnailObserver.observe(thumb);
+      }
+    });
+  }
+
+  async function loadSingleThumbnail(thumb, id) {
+    const blob = await DB.getThumb(id);
+    if (blob) {
+      const url = URL.createObjectURL(blob);
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = '缩略图';
+      img.loading = 'lazy'; // 浏览器原生懒加载
+      thumb.prepend(img);
+    }
+  }
+
+  // 兼容旧接口
   async function loadThumbnails() {
     const cards = grid.querySelectorAll('.card-thumb');
     for (const thumb of cards) {
       const id = thumb.dataset.id;
       if (!id || thumb.querySelector('img')) continue; // 已有缩略图（嵌入的或已加载的）
-      const blob = await DB.getThumb(id);
-      if (blob) {
-        const url = URL.createObjectURL(blob);
-        const img = document.createElement('img');
-        img.src = url;
-        img.alt = '缩略图';
-        thumb.prepend(img);
-      }
+      await loadSingleThumbnail(thumb, id);
     }
   }
 

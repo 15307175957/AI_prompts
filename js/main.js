@@ -2,48 +2,62 @@
 (function () {
   'use strict';
 
-  // 0. 预扫描数据导入（Node.js 生成的 data-images.js → IndexedDB）
-  // 只插入新 ID，已有记录完全跳过（保留用户修改）
-  // 分批写入（每批 1000 条一个事务），导入面板显示实时进度
-  async function importPreScannedData() {
-    const preData = window.PRE_SCANNED_CASES;
-    if (!preData || preData.length === 0) return;
-    const existing = await DB.allImages();
-    const existIds = new Set(existing.map(r => r.id));
-    const newRecords = preData.filter(r => !existIds.has(r.id));
-    if (newRecords.length === 0) return; // 数据已完整，零开销跳过
-
-    // 显示导入进度
-    importPanel.hidden = false;
-    importLabel.textContent = `正在导入图片库（${newRecords.length} 张新增）...`;
-    importBar.style.width = '0%';
-    importReport.textContent = '准备中…';
-
-    let lastPct = -1;
-    await DB.putImages(newRecords, (done, total) => {
-      const pct = Math.round(done / total * 100);
-      if (pct !== lastPct) {
-        lastPct = pct;
-        importBar.style.width = pct + '%';
-        importReport.textContent = `已导入 ${done} / ${total} 张（${pct}%）`;
+  // 0. 异步加载预扫描数据（data-images.js 15MB+，异步加载避免阻塞渲染）
+  async function loadPreScannedData() {
+    return new Promise((resolve) => {
+      // 如果已经加载过，直接返回
+      if (window.PRE_SCANNED_CASES) {
+        resolve(window.PRE_SCANNED_CASES);
+        return;
       }
-    }, 1000).catch(err => {
-      console.error('导入失败:', err);
-      importLabel.textContent = '导入失败 ✗';
-      importReport.textContent = String(err);
-      throw err;
+      const script = document.createElement('script');
+      script.src = './data-images.js';
+      script.onload = () => resolve(window.PRE_SCANNED_CASES || []);
+      script.onerror = () => {
+        console.warn('data-images.js 加载失败，使用空数据');
+        resolve([]);
+      };
+      document.head.appendChild(script);
     });
-
-    importLabel.textContent = '导入完成 ✓';
-    importReport.textContent = `共导入 ${newRecords.length} 张`;
-    setTimeout(() => { importPanel.hidden = true; }, 1200);
-    console.log(`预扫描数据: 共 ${preData.length} 条, 新增 ${newRecords.length}`);
   }
 
-  // 1. 初始化状态和 UI
-  importPreScannedData().then(() => {
-    return Store.init();
-  }).then(() => {
+  // 1. 异步加载数据后初始化
+  loadPreScannedData().then(async (preData) => {
+    // 导入预扫描数据到 IndexedDB
+    if (preData && preData.length > 0) {
+      const existing = await DB.allImages();
+      const existIds = new Set(existing.map(r => r.id));
+      const newRecords = preData.filter(r => !existIds.has(r.id));
+      if (newRecords.length > 0) {
+        importPanel.hidden = false;
+        importLabel.textContent = `正在导入图片库（${newRecords.length} 张新增）...`;
+        importBar.style.width = '0%';
+        importReport.textContent = '准备中…';
+
+        let lastPct = -1;
+        await DB.putImages(newRecords, (done, total) => {
+          const pct = Math.round(done / total * 100);
+          if (pct !== lastPct) {
+            lastPct = pct;
+            importBar.style.width = pct + '%';
+            importReport.textContent = `已导入 ${done} / ${total} 张（${pct}%）`;
+          }
+        }, 1000).catch(err => {
+          console.error('导入失败:', err);
+          importLabel.textContent = '导入失败 ✗';
+          importReport.textContent = String(err);
+          throw err;
+        });
+
+        importLabel.textContent = '导入完成 ✓';
+        importReport.textContent = `共导入 ${newRecords.length} 张`;
+        setTimeout(() => { importPanel.hidden = true; }, 1200);
+        console.log(`预扫描数据: 共 ${preData.length} 条, 新增 ${newRecords.length}`);
+      }
+    }
+
+    // 初始化状态和 UI
+    await Store.init();
     Gallery.init();
     updateStats();
   });
