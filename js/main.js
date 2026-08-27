@@ -2,10 +2,71 @@
 (function () {
   'use strict';
 
-  // 0. 异步加载预扫描数据（data-images.js 15MB+，异步加载避免阻塞渲染）
+  const importPanel = document.getElementById('import-panel');
+  const importLabel = document.getElementById('import-label');
+  const importBar = document.getElementById('import-bar');
+  const importReport = document.getElementById('import-report');
+
+  // ====== 分批加载策略 ======
+  // 目标：首页秒开（先显示已有数据），后台静默导入新数据
+
+  // 1. 立即初始化：从 IndexedDB 加载已有数据，快速显示第一页
+  Store.init().then(() => {
+    Gallery.init();
+    updateStats();
+    // 后台启动增量导入（不阻塞UI）
+    setTimeout(startBackgroundImport, 100);
+  });
+
+  // 2. 后台增量导入：异步加载 data-images.js，分批写入 IndexedDB
+  async function startBackgroundImport() {
+    const preData = await loadPreScannedData();
+    if (!preData || preData.length === 0) return;
+
+    const existing = await DB.allImages();
+    const existIds = new Set(existing.map(r => r.id));
+    const newRecords = preData.filter(r => !existIds.has(r.id));
+    
+    if (newRecords.length === 0) {
+      console.log('数据已完整，无需导入');
+      return; // 数据已完整，零开销跳过
+    }
+
+    console.log(`发现 ${newRecords.length} 条新记录，开始分批导入...`);
+    showImportProgress(newRecords.length);
+
+    // 分批导入：每批 500 条，导入完一批后刷新 Store
+    const BATCH_SIZE = 500;
+    let imported = 0;
+
+    for (let i = 0; i < newRecords.length; i += BATCH_SIZE) {
+      const batch = newRecords.slice(i, i + BATCH_SIZE);
+      
+      try {
+        await DB.putImages(batch, null, BATCH_SIZE);
+        imported += batch.length;
+        
+        // 更新进度
+        updateImportProgress(imported, newRecords.length);
+        
+        // 每批导入后刷新 Store，让用户看到新数据
+        await Store.refresh();
+        updateStats();
+        
+        // 让出主线程，保持UI响应
+        await new Promise(r => setTimeout(r, 0));
+      } catch (err) {
+        console.error('导入批次失败:', err);
+      }
+    }
+
+    hideImportProgress();
+    console.log(`导入完成: 新增 ${imported} 条`);
+  }
+
+  // 3. 异步加载 data-images.js（15MB 大文件）
   async function loadPreScannedData() {
     return new Promise((resolve) => {
-      // 如果已经加载过，直接返回
       if (window.PRE_SCANNED_CASES) {
         resolve(window.PRE_SCANNED_CASES);
         return;
@@ -21,52 +82,33 @@
     });
   }
 
-  // 1. 异步加载数据后初始化
-  loadPreScannedData().then(async (preData) => {
-    // 导入预扫描数据到 IndexedDB
-    if (preData && preData.length > 0) {
-      const existing = await DB.allImages();
-      const existIds = new Set(existing.map(r => r.id));
-      const newRecords = preData.filter(r => !existIds.has(r.id));
-      if (newRecords.length > 0) {
-        importPanel.hidden = false;
-        importLabel.textContent = `正在导入图片库（${newRecords.length} 张新增）...`;
-        importBar.style.width = '0%';
-        importReport.textContent = '准备中…';
+  // 4. 导入进度显示
+  function showImportProgress(total) {
+    importPanel.hidden = false;
+    importLabel.textContent = `正在后台导入图片库...`;
+    importBar.style.width = '0%';
+    importReport.textContent = `共 ${total} 张待导入`;
+  }
 
-        let lastPct = -1;
-        await DB.putImages(newRecords, (done, total) => {
-          const pct = Math.round(done / total * 100);
-          if (pct !== lastPct) {
-            lastPct = pct;
-            importBar.style.width = pct + '%';
-            importReport.textContent = `已导入 ${done} / ${total} 张（${pct}%）`;
-          }
-        }, 1000).catch(err => {
-          console.error('导入失败:', err);
-          importLabel.textContent = '导入失败 ✗';
-          importReport.textContent = String(err);
-          throw err;
-        });
+  function updateImportProgress(done, total) {
+    const pct = Math.round(done / total * 100);
+    importBar.style.width = pct + '%';
+    importReport.textContent = `已导入 ${done} / ${total} 张（${pct}%）`;
+  }
 
-        importLabel.textContent = '导入完成 ✓';
-        importReport.textContent = `共导入 ${newRecords.length} 张`;
-        setTimeout(() => { importPanel.hidden = true; }, 1200);
-        console.log(`预扫描数据: 共 ${preData.length} 条, 新增 ${newRecords.length}`);
-      }
-    }
+  function hideImportProgress() {
+    importLabel.textContent = '导入完成 ✓';
+    importBar.style.width = '100%';
+    importReport.textContent = '所有数据已同步';
+    setTimeout(() => { importPanel.hidden = true; }, 1500);
+  }
 
-    // 初始化状态和 UI
-    await Store.init();
-    Gallery.init();
-    updateStats();
-  });
-
+  // 5. 统计数据更新
   function updateStats() {
     const stats = Store.getCounts();
     document.getElementById('hero-stats').innerHTML = `
       <div class="stat-item"><span class="stat-num">${stats.all}</span><span class="stat-label">图片总数</span></div>
-      <div class="stat-item"><span class="stat-num">${window.VIDEO_CASES.length}</span><span class="stat-label">视频提示词</span></div>
+      <div class="stat-item"><span class="stat-num">${window.VIDEO_CASES?.length || 0}</span><span class="stat-label">视频提示词</span></div>
     `;
   }
 
@@ -86,10 +128,6 @@
 
   // 3. 导入：扫描文件夹
   const btnScan = document.getElementById('btn-scan');
-  const importPanel = document.getElementById('import-panel');
-  const importLabel = document.getElementById('import-label');
-  const importBar = document.getElementById('import-bar');
-  const importReport = document.getElementById('import-report');
   const importClose = document.getElementById('import-close');
 
   const IMAGES_HANDLE_KEY = 'images-root'; // 固定 key：持久化 images 目录句柄
